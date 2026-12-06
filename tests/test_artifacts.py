@@ -157,3 +157,51 @@ def test_real_command_prints_a_short_message_for_a_missing_model(tmp_path):
     result = run_script({"MODEL_DIR": str(tmp_path / "empty")})
     assert result.returncode == 1
     assert "Train the model first" in result.stderr and "Traceback" not in result.stderr
+
+
+def free_port(host):
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family) as probe:
+        probe.bind((host, 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0", "::1", "::"])
+def test_free_port_is_accepted_for_ipv4_and_ipv6_hosts(host):
+    main_module.check_port_is_free(host, free_port(host))
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "::"])
+def test_busy_port_is_refused_for_ipv4_and_ipv6_hosts(host):
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family) as busy:
+        busy.bind((host, 0))
+        busy.listen()
+        with pytest.raises(config.ConfigError, match="Cannot use"):
+            main_module.check_port_is_free(host, busy.getsockname()[1])
+
+
+def test_ipv6_host_is_shown_in_brackets_in_the_message():
+    with socket.socket(socket.AF_INET6) as busy:
+        busy.bind(("::1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        with pytest.raises(config.ConfigError, match=rf"\[::1\]:{port}"):
+            main_module.check_port_is_free("::1", port)
+
+
+def test_a_host_name_that_does_not_exist_is_refused():
+    with pytest.raises(config.ConfigError, match="Cannot use"):
+        main_module.check_port_is_free("no-such-host.invalid", 8000)
+
+
+def test_run_script_explains_a_busy_ipv6_port(settings, monkeypatch):
+    with socket.socket(socket.AF_INET6) as busy:
+        busy.bind(("::", 0))
+        busy.listen()
+        monkeypatch.setenv("MODEL_DIR", str(settings.model_dir))
+        monkeypatch.setenv("HOST", "::")
+        monkeypatch.setenv("PORT", str(busy.getsockname()[1]))
+        with pytest.raises(SystemExit) as stop:
+            main_module.main()
+    assert "Pick another port" in str(stop.value)

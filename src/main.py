@@ -18,6 +18,7 @@ import uvicorn
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src import config
@@ -51,6 +52,50 @@ def require_json(request: Request):
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type != "application/json":
         raise HTTPException(415, "Send the body as JSON with the header 'Content-Type: application/json'.")
+
+
+class LimitBodySize:
+    """Refuse bodies over the limit, whether or not the client says how big the body will be.
+
+    A Content-Length header is checked before anything is read. Without one (for example a
+    chunked upload) the bytes are counted as the route reads them, and the 413 is raised as
+    soon as the count passes the limit.
+    """
+
+    def __init__(self, app, max_bytes):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = Headers(scope=scope).get("content-length")
+        if declared is not None:
+            if not declared.isdecimal():
+                response = error_response(400, "bad_request", "Content-Length is not a valid number.")
+                await response(scope, receive, send)
+                return
+            if int(declared) > self.max_bytes:
+                response = error_response(
+                    413, "payload_too_large",
+                    f"The request body is {declared} bytes; the limit is {self.max_bytes}.")
+                await response(scope, receive, send)
+                return
+
+        received = 0
+
+        async def counting_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise HTTPException(413, f"The request body is over the limit of {self.max_bytes} bytes.")
+            return message
+
+        await self.app(scope, counting_receive, send)
 
 
 def create_app(settings=None) -> FastAPI:
@@ -99,17 +144,7 @@ def create_app(settings=None) -> FastAPI:
         log.exception("unexpected error on %s %s", request.method, request.url.path)
         return error_response(500, "internal_error", "Something went wrong on the server. See the server log.")
 
-    @app.middleware("http")
-    async def limit_body_size(request: Request, call_next):
-        declared = request.headers.get("content-length")
-        if declared is not None:
-            if not declared.isdecimal():
-                return error_response(400, "bad_request", "Content-Length is not a valid number.")
-            if int(declared) > settings.max_body_bytes:
-                return error_response(
-                    413, "payload_too_large",
-                    f"The request body is {declared} bytes; the limit is {settings.max_body_bytes}.")
-        return await call_next(request)
+    app.add_middleware(LimitBodySize, max_bytes=settings.max_body_bytes)
 
     # ---- endpoints ----
 
@@ -177,13 +212,17 @@ def create_app(settings=None) -> FastAPI:
 
 
 def check_port_is_free(host, port):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind((host, port))
-        except OSError as err:
-            raise config.ConfigError(
-                f"Cannot use {host}:{port} ({err.strerror}). Pick another port, for example:  PORT=8001 python -m src.main"
-            ) from err
+    shown = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    try:
+        # The host decides the address family (IPv4 or IPv6); a name can map to several addresses.
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+        for family, kind, proto, _, address in addresses:
+            with socket.socket(family, kind, proto) as probe:
+                probe.bind(address)
+    except OSError as err:
+        raise config.ConfigError(
+            f"Cannot use {shown} ({err.strerror or err}). Pick another port, for example:  PORT=8001 python -m src.main"
+        ) from err
 
 
 def main():
