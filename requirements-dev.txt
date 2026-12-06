@@ -1,0 +1,13 @@
+# Extra packages for the tests and the screenshots.
+-r requirements.txt
+certifi==2026.11.20
+greenlet==3.5.6
+httpcore2==2.18.0
+httpx2==2.18.0
+iniconfig==2.3.1
+packaging==26.4
+playwright==1.65.3
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+truststore==0.10.5

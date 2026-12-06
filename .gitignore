@@ -1,0 +1,12 @@
+# macOS
+.DS_Store
+
+# Python
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Trained files are rebuilt with: python -m src.train
+model/
+*.joblib
